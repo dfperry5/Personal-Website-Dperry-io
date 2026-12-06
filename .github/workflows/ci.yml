@@ -1,0 +1,46 @@
+name: PR Build Check
+
+on:
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-build:
+    name: Verify Web & Functions Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: '**/package-lock.json'
+
+      - name: Build Angular Workspace (zeno-ui, portal, zeno-pwa)
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Firebase Functions
+        run: |
+          if [ -f "functions/package.json" ]; then
+            cd functions
+            npm ci
+            npm run build
+          elif [ -f "backend/functions/package.json" ]; then
+            cd backend/functions
+            npm ci
+            npm run build
+          else
+            echo "No functions directory found; skipping functions build."
+          fi
