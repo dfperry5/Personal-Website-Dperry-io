@@ -1,0 +1,18 @@
+{
+  "projects": {
+    "default": "personal-website-dperry-io"
+  },
+  "targets": {
+    "personal-website-dperry-io": {
+      "hosting": {
+        "portal": [
+          "dfperry-io-real"
+        ],
+        "zeno": [
+          "zeno-dperry-io"
+        ]
+      }
+    }
+  },
+  "etags": {}
+}

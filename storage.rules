@@ -1,0 +1,34 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isOwner() {
+      return request.auth != null
+        && firestore.exists(/databases/(default)/documents/config/owner)
+        && request.auth.uid == firestore.get(/databases/(default)/documents/config/owner).data.uid;
+    }
+
+    function isValidMediaUpload() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType != null
+        && (
+          request.resource.contentType.matches('image/.*')
+          || request.resource.contentType == 'application/pdf'
+        );
+    }
+
+    // Public media assets (project covers, journal photos, LinkedIn PDFs if uploaded via storage)
+    match /media/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isOwner() && isValidMediaUpload();
+      allow delete: if isOwner();
+    }
+
+    // Default deny for all other paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

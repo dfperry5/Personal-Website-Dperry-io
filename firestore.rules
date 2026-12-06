@@ -1,0 +1,425 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Single-owner portfolio, travel/life journal, Admin CMS, and Zeno
+// digital twin (`dperry.io` + `zeno.dperry.io`).
+//
+// Document: config/owner
+//   Provisioned exclusively via Firebase Console / CLI (no client writes).
+//   Contains owner PII (email) and single authoritative admin UID.
+//   Fields:
+//     - uid: string (required, immutable) - Firebase Auth UID of the sole owner
+//     - displayName: string (optional) - Owner display name
+//     - email: string (optional, PII) - Owner email address
+//
+// Document: config/zeno_limits
+//   Managed by billingKillSwitch Cloud Function (Admin SDK) and owner CMS.
+//   Fields:
+//     - enabled: bool (required) - Global Zeno kill-switch flag
+//     - dailyLimit: int (optional, 0..100000) - Site-wide daily request cap
+//     - hourlyPerVisitorLimit: int (optional, 0..1000) - Per-visitor hourly cap
+//     - dailyPerVisitorLimit: int (optional, 0..5000) - Per-visitor daily cap
+//     - pauseMessage: string (optional, 0..500 chars) - Friendly paused copy
+//     - pausedAt: timestamp | null (optional) - Last pause timestamp
+//     - reason: string (optional, 0..500 chars) - Pause reason (e.g. billing cap)
+//     - updatedAt: timestamp | null (optional) - Last update timestamp
+//
+// Collection: projects/{projectId}
+//   Public read ONLY when status == 'published'; full CRUD for owner only.
+//   Fields:
+//     - id: string (optional, 1..128 chars) - Document identifier
+//     - slug: string (required, 1..120 chars, lowercase kebab-case) - URL slug
+//     - title: string (required, 1..200 chars) - Project title
+//     - summary: string (required, 1..1000 chars) - Short summary
+//     - bodyMarkdown: string (required, 0..200000 chars) - Markdown content
+//     - techStack: list<string> (required, max 30 items) - Tech tags
+//     - repoUrl: string | null (optional, http(s) URL <= 2048 chars or empty)
+//     - liveUrl: string | null (optional, http(s) URL <= 2048 chars or empty)
+//     - coverImageUrl: string | null (optional, http(s) URL <= 2048 chars or empty)
+//     - featured: bool (required) - Featured on home page
+//     - status: string (required, 'draft' | 'published') - Publication state
+//     - year: int (required, 1990..2100) - Project year
+//     - createdAt: timestamp | null (optional, immutable once set)
+//     - updatedAt: timestamp | null (optional)
+//
+// Collection: journal_posts/{postId}
+//   Public read ONLY when status == 'published'; full CRUD for owner only.
+//   Fields:
+//     - id: string (optional, 1..128 chars) - Document identifier
+//     - slug: string (required, 1..120 chars, lowercase kebab-case) - URL slug
+//     - title: string (required, 1..200 chars) - Post title
+//     - subtitle: string (required, 0..500 chars) - Editorial subtitle
+//     - category: string (required, 'travel' | 'life' | 'engineering')
+//     - tags: list<string> (required, max 30 items) - Topic tags
+//     - bodyMarkdown: string (required, 0..300000 chars) - Editorial markdown
+//     - coverImageUrl: string | null (optional, http(s) URL <= 2048 chars or empty)
+//     - gallery: list<map> | null (optional, max 50 items: { url, caption?, location? })
+//     - tripMeta: map | null (optional: { country?, region?, lat?, lng?, dates?, distanceMiles? })
+//     - status: string (required, 'draft' | 'published') - Publication state
+//     - publishedAt: timestamp | null (optional)
+//     - createdAt: timestamp | null (optional, immutable once set)
+//     - updatedAt: timestamp | null (optional)
+//
+// Collection: knowledge_sources/{sourceId}
+//   Private owner-only persona, FAQ, quick notes, and LinkedIn profile exports.
+//   Fields:
+//     - id: string (optional, 1..128 chars)
+//     - type: string (required, 1..64 chars, lowercase slug/identifier)
+//     - title: string (required, 1..200 chars)
+//     - rawText: string (required, 0..500000 chars)
+//     - structuredData: map | null (optional, max 50 top-level keys)
+//     - createdAt: timestamp | null (optional, immutable once set)
+//     - updatedAt: timestamp | null (optional)
+//
+// Collection: knowledge_chunks/{chunkId}
+//   Server-only vector search chunks (768-dim embeddings). All client access denied.
+//
+// Collection: zeno_rate_limits/{clientKey}
+//   Server-only rate limit counters. All client access denied.
+//
+// Collection: zeno_sessions/{sessionId}
+//   Short-lived (24h TTL) cross-subdomain handoff snapshots between dperry.io
+//   and zeno.dperry.io. Unauthenticated create & single-doc get (unexpired only);
+//   list and update denied; owner-only delete.
+//   Document ID: high-entropy URL-safe string (16..128 chars).
+//   Fields:
+//     - messages: list<map> (required, max 50 items) - Serialized chat thread
+//     - createdAt: timestamp (required, must equal request.time)
+//     - expiresAt: timestamp (required, > request.time and <= request.time + 25h)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Single-owner authorization derived strictly from server-provisioned config/owner
+    function isOwner() {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/config/owner)
+        && ('uid' in get(/databases/$(database)/documents/config/owner).data)
+        && get(/databases/$(database)/documents/config/owner).data.uid is string
+        && request.auth.uid == get(/databases/$(database)/documents/config/owner).data.uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Ensures an optional immutable field (e.g. createdAt) cannot be altered or removed once set
+    function isImmutableFieldPreserved(field) {
+      return !(field in resource.data)
+        || resource.data[field] == null
+        || (field in request.resource.data && request.resource.data[field] == resource.data[field]);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string
+        && val.size() >= minLen
+        && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || isValidString(data[field], minLen, maxLen);
+    }
+
+    function isValidSlug(slug) {
+      return isValidString(slug, 1, 120)
+        && slug.matches('^[a-z0-9]+(-[a-z0-9]+)*$');
+    }
+
+    function isValidUrl(url) {
+      return url is string
+        && url.size() <= 2048
+        && url.matches('^https?://.+');
+    }
+
+    function isValidOptionalUrl(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] == ''
+        || isValidUrl(data[field]);
+    }
+
+    function isValidList(val, maxSize) {
+      return val is list && val.size() <= maxSize;
+    }
+
+    function isValidOptionalTimestamp(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] is timestamp;
+    }
+
+    function isValidGalleryItem(item) {
+      return item is map
+        && hasOnlyAllowedFields(item, ['url', 'caption', 'location'])
+        && hasRequiredFields(item, ['url'])
+        && isValidUrl(item.url)
+        && isValidOptionalString(item, 'caption', 0, 500)
+        && isValidOptionalString(item, 'location', 0, 200);
+    }
+
+    function isValidTripMeta(meta) {
+      return meta == null || (
+        meta is map
+        && hasOnlyAllowedFields(meta, ['country', 'region', 'lat', 'lng', 'dates', 'distanceMiles'])
+        && isValidOptionalString(meta, 'country', 0, 100)
+        && isValidOptionalString(meta, 'region', 0, 100)
+        && isValidOptionalString(meta, 'dates', 0, 100)
+        && (!('lat' in meta) || meta.lat == null || (meta.lat is number && meta.lat >= -90 && meta.lat <= 90))
+        && (!('lng' in meta) || meta.lng == null || (meta.lng is number && meta.lng >= -180 && meta.lng <= 180))
+        && (!('distanceMiles' in meta) || meta.distanceMiles == null || (meta.distanceMiles is number && meta.distanceMiles >= 0 && meta.distanceMiles <= 100000))
+      );
+    }
+
+    // ===============================================================
+    // Domain Validators (Applied to BOTH create and update)
+    // ===============================================================
+
+    function isValidZenoLimits(data) {
+      return hasOnlyAllowedFields(data, [
+          'enabled',
+          'dailyLimit',
+          'hourlyPerVisitorLimit',
+          'dailyPerVisitorLimit',
+          'pauseMessage',
+          'pausedAt',
+          'reason',
+          'updatedAt'
+        ])
+        && hasRequiredFields(data, ['enabled'])
+        && data.enabled is bool
+        && (!('dailyLimit' in data) || data.dailyLimit == null || (data.dailyLimit is int && data.dailyLimit >= 0 && data.dailyLimit <= 100000))
+        && (!('hourlyPerVisitorLimit' in data) || data.hourlyPerVisitorLimit == null || (data.hourlyPerVisitorLimit is int && data.hourlyPerVisitorLimit >= 0 && data.hourlyPerVisitorLimit <= 1000))
+        && (!('dailyPerVisitorLimit' in data) || data.dailyPerVisitorLimit == null || (data.dailyPerVisitorLimit is int && data.dailyPerVisitorLimit >= 0 && data.dailyPerVisitorLimit <= 5000))
+        && isValidOptionalString(data, 'pauseMessage', 0, 500)
+        && isValidOptionalString(data, 'reason', 0, 500)
+        && isValidOptionalTimestamp(data, 'pausedAt')
+        && isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidProject(data) {
+      return hasOnlyAllowedFields(data, [
+          'id',
+          'slug',
+          'title',
+          'summary',
+          'bodyMarkdown',
+          'techStack',
+          'repoUrl',
+          'liveUrl',
+          'coverImageUrl',
+          'featured',
+          'status',
+          'year',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasRequiredFields(data, [
+          'slug',
+          'title',
+          'summary',
+          'bodyMarkdown',
+          'techStack',
+          'featured',
+          'status',
+          'year'
+        ])
+        && isValidOptionalString(data, 'id', 1, 128)
+        && isValidSlug(data.slug)
+        && isValidString(data.title, 1, 200)
+        && isValidString(data.summary, 1, 1000)
+        && isValidString(data.bodyMarkdown, 0, 200000)
+        && isValidList(data.techStack, 30)
+        && (data.techStack.size() == 0 || isValidString(data.techStack[0], 1, 60))
+        && isValidOptionalUrl(data, 'repoUrl')
+        && isValidOptionalUrl(data, 'liveUrl')
+        && isValidOptionalUrl(data, 'coverImageUrl')
+        && data.featured is bool
+        && data.status in ['draft', 'published']
+        && data.year is int
+        && data.year >= 1990
+        && data.year <= 2100
+        && isValidOptionalTimestamp(data, 'createdAt')
+        && isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidJournalPost(data) {
+      return hasOnlyAllowedFields(data, [
+          'id',
+          'slug',
+          'title',
+          'subtitle',
+          'category',
+          'tags',
+          'bodyMarkdown',
+          'coverImageUrl',
+          'gallery',
+          'tripMeta',
+          'status',
+          'publishedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasRequiredFields(data, [
+          'slug',
+          'title',
+          'subtitle',
+          'category',
+          'tags',
+          'bodyMarkdown',
+          'status'
+        ])
+        && isValidOptionalString(data, 'id', 1, 128)
+        && isValidSlug(data.slug)
+        && isValidString(data.title, 1, 200)
+        && isValidString(data.subtitle, 0, 500)
+        && data.category in ['travel', 'life', 'engineering']
+        && isValidList(data.tags, 30)
+        && (data.tags.size() == 0 || isValidString(data.tags[0], 1, 50))
+        && isValidString(data.bodyMarkdown, 0, 300000)
+        && isValidOptionalUrl(data, 'coverImageUrl')
+        && (!('gallery' in data) || data.gallery == null || (isValidList(data.gallery, 50) && (data.gallery.size() == 0 || isValidGalleryItem(data.gallery[0]))))
+        && (!('tripMeta' in data) || isValidTripMeta(data.tripMeta))
+        && data.status in ['draft', 'published']
+        && isValidOptionalTimestamp(data, 'publishedAt')
+        && isValidOptionalTimestamp(data, 'createdAt')
+        && isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidKnowledgeSource(data) {
+      return hasOnlyAllowedFields(data, [
+          'id',
+          'type',
+          'title',
+          'rawText',
+          'structuredData',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasRequiredFields(data, ['type', 'title', 'rawText'])
+        && isValidOptionalString(data, 'id', 1, 128)
+        && isValidString(data.type, 1, 64)
+        && data.type.matches('^[a-z0-9_-]+$')
+        && isValidString(data.title, 1, 200)
+        && isValidString(data.rawText, 0, 500000)
+        && (!('structuredData' in data) || data.structuredData == null || (data.structuredData is map && data.structuredData.keys().size() <= 50))
+        && isValidOptionalTimestamp(data, 'createdAt')
+        && isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidZenoSession(data, sessionId) {
+      return sessionId is string
+        && sessionId.size() >= 16
+        && sessionId.size() <= 128
+        && sessionId.matches('^[A-Za-z0-9_-]+$')
+        && hasOnlyAllowedFields(data, ['messages', 'createdAt', 'expiresAt'])
+        && hasRequiredFields(data, ['messages', 'createdAt', 'expiresAt'])
+        && isValidList(data.messages, 50)
+        && (data.messages.size() == 0 || data.messages[0] is map)
+        && data.createdAt is timestamp
+        && data.createdAt == request.time
+        && data.expiresAt is timestamp
+        && data.expiresAt > request.time
+        && data.expiresAt <= request.time + duration.value(25, 'h');
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Single owner record: owner single-doc get only; no list or client writes.
+    match /config/owner {
+      allow get: if isAuthenticated()
+        && resource != null
+        && ('uid' in resource.data)
+        && resource.data.uid is string
+        && resource.data.uid == request.auth.uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // Zeno billing kill-switch & rate limit config: owner get/create/update only.
+    match /config/zeno_limits {
+      allow get: if isOwner();
+      allow create, update: if isOwner() && isValidZenoLimits(request.resource.data);
+      allow list, delete: if false;
+    }
+
+    // Portfolio projects: public read when published; owner full CRUD with validation.
+    match /projects/{projectId} {
+      allow read: if isOwner() || resource.data.status == 'published';
+      allow create: if isOwner() && isValidProject(request.resource.data);
+      allow update: if isOwner()
+        && isValidProject(request.resource.data)
+        && isImmutableFieldPreserved('createdAt');
+      allow delete: if isOwner();
+    }
+
+    // Travel & life journal posts: public read when published; owner full CRUD with validation.
+    match /journal_posts/{postId} {
+      allow read: if isOwner() || resource.data.status == 'published';
+      allow create: if isOwner() && isValidJournalPost(request.resource.data);
+      allow update: if isOwner()
+        && isValidJournalPost(request.resource.data)
+        && isImmutableFieldPreserved('createdAt');
+      allow delete: if isOwner();
+    }
+
+    // Zeno persona, FAQ, quick notes, and LinkedIn exports: strictly owner-only.
+    match /knowledge_sources/{sourceId} {
+      allow read: if isOwner();
+      allow create: if isOwner() && isValidKnowledgeSource(request.resource.data);
+      allow update: if isOwner()
+        && isValidKnowledgeSource(request.resource.data)
+        && isImmutableFieldPreserved('createdAt');
+      allow delete: if isOwner();
+    }
+
+    // Server-only vector index chunks (accessed exclusively via Admin SDK in Cloud Functions).
+    match /knowledge_chunks/{chunkId} {
+      allow read, write: if false;
+    }
+
+    // Server-only rate limit buckets (accessed exclusively via Admin SDK in Cloud Functions).
+    match /zeno_rate_limits/{clientKey} {
+      allow read, write: if false;
+    }
+
+    // Cross-subdomain Zeno chat handoff snapshots (24h TTL):
+    // Unauthenticated single-doc get if unexpired, unauthenticated validated create,
+    // no listing or updates, owner-only delete.
+    match /zeno_sessions/{sessionId} {
+      allow get: if isOwner()
+        || (resource != null
+            && ('expiresAt' in resource.data)
+            && resource.data.expiresAt is timestamp
+            && resource.data.expiresAt > request.time);
+      allow list: if false;
+      allow create: if isValidZenoSession(request.resource.data, sessionId);
+      allow update: if false;
+      allow delete: if isOwner();
+    }
+
+    // Explicit default-deny catch-all for all other collections and subcollections.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
