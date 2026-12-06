@@ -1,0 +1,7 @@
+/dist
+/tmp
+/out-tsc
+/.angular/cache
+/node_modules
+*.log
+.DS_Store

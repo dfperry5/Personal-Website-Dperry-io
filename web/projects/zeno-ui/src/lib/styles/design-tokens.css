@@ -1,0 +1,186 @@
+/* ==========================================================================
+   dperry.io & zeno.dperry.io — Dark Forest Green & Warm Slate Design System
+   Spec 01 §3 Approved Color Tokens & Typography
+   ========================================================================== */
+
+:root,
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-base: #141816;
+  --bg-surface: #1b211e;
+  --bg-elevated: #232b27;
+  --border-subtle: #2b3530;
+  --text-primary: #ecf1ee;
+  --text-secondary: #9eaba3;
+  --accent-primary: #1e4d3b;
+  --accent-bright: #52b788;
+  --accent-muted: rgba(82, 183, 136, 0.14);
+  --glass-bg: rgba(20, 24, 22, 0.82);
+  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-drawer: -12px 0 40px rgba(0, 0, 0, 0.45);
+  --danger: #e07a5f;
+  --danger-muted: rgba(224, 122, 95, 0.14);
+  --warning: #e9c46a;
+  --warning-muted: rgba(233, 196, 106, 0.14);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg-base: #f2f3f0;
+  --bg-surface: #ffffff;
+  --bg-elevated: #e8ebe6;
+  --border-subtle: #d7ddd8;
+  --text-primary: #18201c;
+  --text-secondary: #4e5b54;
+  --accent-primary: #1b4332;
+  --accent-bright: #2d6a4f;
+  --accent-muted: rgba(27, 67, 50, 0.09);
+  --glass-bg: rgba(242, 243, 240, 0.85);
+  --shadow-card: 0 6px 20px rgba(24, 32, 28, 0.07);
+  --shadow-drawer: -12px 0 36px rgba(24, 32, 28, 0.16);
+  --danger: #c44536;
+  --danger-muted: rgba(196, 69, 54, 0.1);
+  --warning: #b07d18;
+  --warning-muted: rgba(176, 125, 24, 0.12);
+}
+
+:root {
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-serif: 'Newsreader', 'Lora', Georgia, Cambria, serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius-sm: 6px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 9999px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+a {
+  color: var(--accent-bright);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
+/* Shared editorial markdown typography */
+.editorial-prose {
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
+  line-height: 1.75;
+  color: var(--text-primary);
+}
+
+.editorial-prose h1,
+.editorial-prose h2,
+.editorial-prose h3 {
+  font-family: var(--font-sans);
+  letter-spacing: -0.02em;
+  margin-top: 2rem;
+  margin-bottom: 0.75rem;
+  line-height: 1.25;
+}
+
+.editorial-prose p {
+  margin: 0 0 1.25rem;
+}
+
+.editorial-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  padding: 0.12rem 0.38rem;
+  border-radius: 5px;
+}
+
+.editorial-prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  padding: 1rem;
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+}
+
+.editorial-prose pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.editorial-prose blockquote {
+  margin: 1.5rem 0;
+  padding: 0.5rem 1.25rem;
+  border-left: 3px solid var(--accent-bright);
+  color: var(--text-secondary);
+  background: var(--accent-muted);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.editorial-prose img {
+  max-width: 100%;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Compact chat markdown styling */
+.zeno-prose {
+  font-size: 0.94rem;
+  line-height: 1.65;
+}
+
+.zeno-prose p {
+  margin: 0 0 0.65rem;
+}
+
+.zeno-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.zeno-prose ul,
+.zeno-prose ol {
+  margin: 0.4rem 0 0.75rem;
+  padding-left: 1.25rem;
+}
+
+.zeno-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  background: var(--bg-elevated);
+  padding: 0.1rem 0.32rem;
+  border-radius: 4px;
+}
